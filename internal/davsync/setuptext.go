@@ -19,15 +19,20 @@ const SetupPrefix = "magpie-sync:"
 // it, so it is typed on the other computer to open the text, as it is
 // typed there to open the server's file.
 type Setup struct {
-	URL       string `json:"url"`
-	User      string `json:"user,omitempty"`
-	Password  string `json:"password,omitempty"`
-	Endpoint  string `json:"endpoint,omitempty"`
-	Region    string `json:"region,omitempty"`
-	PathStyle bool   `json:"pathStyle,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	GitName   string `json:"gitName,omitempty"`
-	GitEmail  string `json:"gitEmail,omitempty"`
+	URL      string `json:"url"`
+	User     string `json:"user,omitempty"`
+	Password string `json:"password,omitempty"`
+	// Subfolder is WebDAV's backup folder: nil is yes, as in a setup from
+	// before the choice; false is directly in the address. SubfolderName is
+	// its name, magpie when empty.
+	Subfolder     *bool  `json:"subfolder,omitempty"`
+	SubfolderName string `json:"subfolderName,omitempty"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	Region        string `json:"region,omitempty"`
+	PathStyle     bool   `json:"pathStyle,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	GitName       string `json:"gitName,omitempty"`
+	GitEmail      string `json:"gitEmail,omitempty"`
 	// Providers, Settings and Profiles are false when left out of sync;
 	// nil, as from a magpie before they could be, is synced.
 	Providers  *bool `json:"providers,omitempty"`
@@ -62,7 +67,8 @@ func SetupText() (string, error) {
 	if c.Passphrase == "" {
 		return "", ErrSetupOff
 	}
-	b, err := json.Marshal(Setup{URL: c.URL, User: c.User, Password: c.Password, Endpoint: c.Endpoint, Region: c.Region,
+	b, err := json.Marshal(Setup{URL: c.URL, User: c.User, Password: c.Password, Subfolder: offOnly(c.Subfolder), SubfolderName: c.SubfolderName,
+		Endpoint: c.Endpoint, Region: c.Region,
 		PathStyle: c.PathStyle, Branch: c.Branch, GitName: c.GitName, GitEmail: c.GitEmail, Keys: c.Keys, Agents: c.Agents, Library: c.library(), Memory: c.memoryOn(),
 		Usage: c.Usage, SignIns: c.SignIns, AgentFiles: c.AgentFiles, Providers: offOnly(c.Providers), Settings: offOnly(c.Settings), Profiles: offOnly(c.Profiles)})
 	if err != nil {

@@ -86,9 +86,13 @@ func (d *davServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *davServer) file() []byte {
+	return d.fileAt("/dav/magpie/magpie.magpie-backup")
+}
+
+func (d *davServer) fileAt(path string) []byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.files["/dav/magpie/magpie.magpie-backup"]
+	return d.files[path]
 }
 
 func (d *davServer) passwords() []string {
@@ -236,5 +240,43 @@ func TestWebdavCmd(t *testing.T) {
 	}
 	if len(second.file()) == 0 {
 		t.Fatal("off took the file off the server")
+	}
+}
+
+// The backup's folder is a WebDAV setting: off writes directly in the
+// address, a name gives the folder another name, and neither is taken by
+// another kind or at a name that can't be a folder.
+func TestWebdavSubfolderCmd(t *testing.T) {
+	webdavHome(t)
+	srv := newDAVServer(t, "pw")
+	piped(t, "pw", "correct horse")
+	if err := webdavCmd([]string{"on", srv.url, "user=me", "subfolder=no"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := davsync.Load(); c.Subfolder == nil || *c.Subfolder {
+		t.Fatalf("subfolder=no: %+v", c)
+	}
+	if len(srv.fileAt("/dav/magpie.magpie-backup")) == 0 {
+		t.Fatal("with the folder off, nothing was written directly in the address")
+	}
+
+	if err := webdavCmd([]string{"set", "subfolder=yes", "subfolder-name=team-backups"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := davsync.Load(); c.Subfolder != nil || c.SubfolderName != "team-backups" {
+		t.Fatalf("a named folder: %+v", c)
+	}
+	if len(srv.fileAt("/dav/team-backups/magpie.magpie-backup")) == 0 {
+		t.Fatal("nothing was written in the named folder")
+	}
+
+	if err := webdavCmd([]string{"set", "subfolder-name=../bad"}); err == nil || !strings.Contains(err.Error(), "subfolder name") {
+		t.Fatalf("a name that isn't a folder: %v", err)
+	}
+	if c, _ := davsync.Load(); c.SubfolderName != "team-backups" {
+		t.Fatalf("a refused name was saved: %+v", c)
+	}
+	if err := webdavCmd([]string{"set", "subfolder=maybe"}); err == nil || !strings.Contains(err.Error(), "subfolder=yes|no") {
+		t.Fatalf("subfolder=maybe: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/backup"
 )
@@ -22,6 +23,43 @@ const (
 	folder = "magpie"
 	file   = "magpie.magpie-backup"
 )
+
+// subfolderName is the WebDAV backup folder's name: SubfolderName, or the
+// default when it is empty. It is the name whether the folder is used or
+// not, so a name typed before the folder is turned back on stays.
+func (c Config) subfolderName() string {
+	if name := strings.TrimSpace(c.SubfolderName); name != "" {
+		return name
+	}
+	return folder
+}
+
+// davFolder is the folder a WebDAV backup goes in under the address: none
+// when Subfolder is off, else subfolderName. A name that can't be one
+// folder is refused here, before a password is asked for or a file written.
+func (c Config) davFolder() (string, error) {
+	name := c.subfolderName()
+	if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return "", fmt.Errorf("the subfolder name %q can't be used: a folder name can't have / or %s, or be . or ..", name, `\`)
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("the subfolder name %q can't be used: a folder name can't have control characters", name)
+	}
+	if !yes(c.Subfolder) {
+		return "", nil
+	}
+	return name, nil
+}
+
+// davFolderKey is the sync state's part for the WebDAV folder: "" when the
+// folder is off. The default is the same as a setup made before the choice,
+// so its state key is unchanged.
+func (c Config) davFolderKey() string {
+	if !yes(c.Subfolder) {
+		return ""
+	}
+	return c.subfolderName()
+}
 
 // errChanged is a PUT the server refused because the file changed since it
 // was read: another computer synced in between.
@@ -155,7 +193,10 @@ func newRemote(c Config) (remote, error) {
 }
 
 type dav struct {
-	base       *url.URL
+	base *url.URL
+	// folder is where the backup goes under base: magpie's own folder, a
+	// name the user gave, or "" when the backup goes directly in base
+	folder     string
 	user, pass string
 	client     *http.Client
 	// noCondRead: this server was asked with a condition once and broke
@@ -171,17 +212,50 @@ func newDAV(c Config) (*dav, error) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, fmt.Errorf("%q is not a WebDAV address (https://…)", c.URL)
 	}
+	folderName, err := c.davFolder()
+	if err != nil {
+		return nil, err
+	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	// a server that asks for Digest instead of Basic is answered (digest.go)
 	client := *syncClient
 	client.Transport = &digestTransport{next: syncClient.Transport}
-	return &dav{base: u, user: c.User, pass: c.Password, client: &client}, nil
+	return &dav{base: u, folder: folderName, user: c.User, pass: c.Password, client: &client}, nil
 }
 
+// url is the address of parts under the address given: a part left out
+// adds nothing, so no part means the address itself, and a folder turned
+// off puts the file directly in it.
 func (d *dav) url(parts ...string) string {
 	u := *d.base
-	u.Path += "/" + strings.Join(parts, "/")
+	if len(parts) == 0 { // the address's own folder, as PROPFIND names it
+		u.Path += "/"
+		return u.String()
+	}
+	for _, p := range parts {
+		if p != "" {
+			u.Path += "/" + p
+		}
+	}
 	return u.String()
+}
+
+// dirPath is the folder the backup goes in, as messages name it: the
+// address's own path, then the subfolder when there is one.
+func (d *dav) dirPath() string {
+	dir := d.base.Path
+	if dir == "" {
+		dir = "/"
+	}
+	if d.folder != "" {
+		dir = pathpkg.Join(dir, d.folder)
+	}
+	return dir
+}
+
+// filePath is the backup's path on the server, as messages name it.
+func (d *dav) filePath() string {
+	return pathpkg.Join(d.dirPath(), file)
 }
 
 func (d *dav) do(ctx context.Context, method, u string, body []byte, h map[string]string) (*http.Response, error) {
@@ -250,16 +324,22 @@ func (d *dav) forbidden(ctx context.Context) error {
 			case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusGone:
 				return fmt.Errorf("there is no folder %s on the WebDAV server (HTTP 403): make it there first, or leave it out of the address", dir)
 			case res.StatusCode >= 200 && res.StatusCode < 300:
+				if d.folder == "" {
+					// the address itself is where the file goes, and it is
+					// the folder that refused it. A Synology answers this for
+					// a folder the account may not change files in, and
+					// 坚果云 (Nutstore)'s free tier once its upload quota is
+					// used up (#4927)
+					return fmt.Errorf("the WebDAV server doesn't let this account change files in %s (HTTP 403): check the account may change files in that folder, and the account's storage quota is not used up", dir)
+				}
 				// the address's folder lists fine, so the refusal is about
 				// magpie's own folder inside it, where the write went: the
 				// server may have kept the account from making it, or, with
-				// it there, from changing files in it — 坚果云 (Nutstore)'s
-				// free tier refuses writes with 403 once the account's
-				// upload quota is used up (#4927)
-				if !d.there(ctx, d.url(folder)+"/") {
-					return fmt.Errorf("the WebDAV server doesn't let magpie make its folder %s (HTTP 403): make the folder %s there first, or put an existing folder in the address", pathpkg.Join(dir, folder), folder)
+				// it there, from changing files in it
+				if !d.there(ctx, d.url(d.folder)+"/") {
+					return fmt.Errorf("the WebDAV server doesn't let magpie make its folder %s (HTTP 403): make the folder %s there first, or put an existing folder in the address", pathpkg.Join(dir, d.folder), d.folder)
 				}
-				return fmt.Errorf("the WebDAV server doesn't let this account change files in %s (HTTP 403): check the account may change files in that folder, and the account's storage quota is not used up", pathpkg.Join(dir, folder))
+				return fmt.Errorf("the WebDAV server doesn't let this account change files in %s (HTTP 403): check the account may change files in that folder, and the account's storage quota is not used up", pathpkg.Join(dir, d.folder))
 			}
 		}
 	}
@@ -321,7 +401,7 @@ func (d *dav) fetch(ctx context.Context, have version, cond map[string]string) (
 	for k, v := range cond {
 		h[k] = v
 	}
-	res, err := d.send(ctx, http.MethodGet, d.url(folder, file), nil, h)
+	res, err := d.send(ctx, http.MethodGet, d.url(d.folder, file), nil, h)
 	if err != nil {
 		return nil, version{}, err
 	}
@@ -347,9 +427,10 @@ func (d *dav) fetch(ctx context.Context, have version, cond map[string]string) (
 		return nil, have, errNotModified
 	}
 	// a Synology answers 403, not 404, for a file in a folder that isn't
-	// there: before the first sync, magpie's folder isn't
+	// there: before the first sync, magpie's folder isn't. With no folder of
+	// magpie's, a 403 is about the address itself, which has to be there.
 	if res.StatusCode == http.StatusForbidden {
-		if !d.there(ctx, d.url(folder)+"/") {
+		if d.folder != "" && !d.there(ctx, d.url(d.folder)+"/") {
 			return nil, version{}, nil
 		}
 		return nil, version{}, d.forbidden(ctx)
@@ -379,7 +460,7 @@ func (d *dav) fetch(ctx context.Context, have version, cond map[string]string) (
 			to := *res.Request.URL
 			to.RawQuery, to.Fragment, to.User = "", "", nil
 			f.Moved = to.Host + to.Path
-			return nil, version{}, &notBackup{f: f, where: "the file " + folder + "/" + file + " on the WebDAV server", cmd: "webdav", err: backup.ErrNotBackup}
+			return nil, version{}, &notBackup{f: f, where: "the file " + d.filePath() + " on the WebDAV server", cmd: "webdav", err: backup.ErrNotBackup}
 		}
 	}
 	// the marking rides on every version read here, so the next sync
@@ -396,7 +477,7 @@ func (d *dav) fetch(ctx context.Context, have version, cond map[string]string) (
 // when neither says a version to compare, or anything fails: the file is
 // then read in full, as before.
 func (d *dav) same(ctx context.Context, have version) bool {
-	u := d.url(folder, file)
+	u := d.url(d.folder, file)
 	res, err := d.send(ctx, http.MethodHead, u, nil, nil)
 	if err != nil {
 		return false
@@ -472,7 +553,7 @@ func (d *dav) dropTemp(ctx context.Context, s *sending) {
 func (d *dav) drop(ctx context.Context, name string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	if res, err := d.send(ctx, http.MethodDelete, d.url(folder, name), nil, nil); err == nil {
+	if res, err := d.send(ctx, http.MethodDelete, d.url(d.folder, name), nil, nil); err == nil {
 		res.Body.Close()
 	}
 }
@@ -501,7 +582,7 @@ func (d *dav) putMoved(ctx context.Context, data []byte, etag string) (v version
 	if etag == "" {
 		return version{}, false, nil
 	}
-	real := d.url(folder, file)
+	real := d.url(d.folder, file)
 	// A move can't be made only over the version read, as a PUT's
 	// If-Match is: the real file's version is asked right before it, and
 	// the write is told blind (version.Blind), so the next sync finds
@@ -525,7 +606,7 @@ func (d *dav) putMoved(ctx context.Context, data []byte, etag string) (v version
 		d.drop(ctx, tmp)
 		return version{}, true, err
 	}
-	res, err := d.send(ctx, "MOVE", d.url(folder, tmp), nil, map[string]string{"Destination": real, "Overwrite": "T"})
+	res, err := d.send(ctx, "MOVE", d.url(d.folder, tmp), nil, map[string]string{"Destination": real, "Overwrite": "T"})
 	if err != nil {
 		// whether it moved is unknown: the real file is whole either way,
 		// the old one or this one, and the next sync reads which
@@ -583,7 +664,7 @@ func (d *dav) putAs(ctx context.Context, name string, data []byte, etag string) 
 	if etag != "" {
 		h["If-Match"] = etag
 	}
-	u := d.url(folder, name)
+	u := d.url(d.folder, name)
 	for try, writes := 0, 0; ; try++ {
 		res, err := d.send(ctx, http.MethodPut, u, data, h)
 		if err != nil {
@@ -618,10 +699,20 @@ func (d *dav) putAs(ctx context.Context, name string, data []byte, etag string) 
 			return version{ETag: res.Header.Get("ETag"), NoCondRead: d.noCondRead}, nil
 		case res.StatusCode == http.StatusPreconditionFailed:
 			return version{}, errChanged
-		case res.StatusCode == http.StatusForbidden && (try > 0 || d.there(ctx, d.url(folder)+"/")):
+		case res.StatusCode == http.StatusForbidden && d.folder == "":
+			// the address itself is where the file goes: it has to be there
+			// and writable, and magpie never makes it
+			if d.there(ctx, d.url()) {
+				return version{}, d.forbidden(ctx)
+			}
+			return version{}, d.nowhere(ctx, http.StatusForbidden)
+		case res.StatusCode == http.StatusForbidden && (try > 0 || d.there(ctx, d.url(d.folder)+"/")):
 			return version{}, d.forbidden(ctx)
 		// a 403 for a folder not there (a Synology) is made as a 404 is
 		case (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusForbidden) && try == 0:
+			if d.folder == "" {
+				return version{}, d.nowhere(ctx, res.StatusCode)
+			}
 			if err := d.mkcol(ctx); err != nil {
 				return version{}, err
 			}
@@ -713,7 +804,10 @@ func (d *dav) stat(ctx context.Context, u string) (n int64, hasLen bool, etag st
 }
 
 func (d *dav) mkcol(ctx context.Context) error {
-	res, err := d.do(ctx, "MKCOL", d.url(folder)+"/", nil, nil)
+	if d.folder == "" { // the address itself is never made
+		return errors.New("the WebDAV backup folder is turned off: the address itself has to be there")
+	}
+	res, err := d.do(ctx, "MKCOL", d.url(d.folder)+"/", nil, nil)
 	if err != nil {
 		return err
 	}
@@ -723,7 +817,7 @@ func (d *dav) mkcol(ctx context.Context) error {
 		return fmt.Errorf("there is no folder %s on the WebDAV server (HTTP 409): make it there first, or leave it out of the address", d.base.Path)
 	}
 	if res.StatusCode >= 300 && res.StatusCode != http.StatusMethodNotAllowed {
-		return fmt.Errorf("making the folder %s on the WebDAV server: HTTP %d", folder, res.StatusCode)
+		return fmt.Errorf("making the folder %s on the WebDAV server: HTTP %d", d.folder, res.StatusCode)
 	}
 	return nil
 }
@@ -740,7 +834,12 @@ func (d *dav) nowhere(ctx context.Context, code int) error {
 	if status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusGone {
 		return fmt.Errorf("there is no folder %s on the WebDAV server (HTTP %d): make it there first, or leave it out of the address", dir, code)
 	}
-	msg := fmt.Sprintf("the WebDAV server has nowhere to put the folder %s in %s (HTTP %d): the address has to be a folder files can be written in", folder, dir, code)
+	var msg string
+	if d.folder == "" {
+		msg = fmt.Sprintf("the WebDAV server has nowhere to put the backup in %s (HTTP %d): the address has to be a folder files can be written in", dir, code)
+	} else {
+		msg = fmt.Sprintf("the WebDAV server has nowhere to put the folder %s in %s (HTTP %d): the address has to be a folder files can be written in", d.folder, dir, code)
+	}
 	if len(subs) > 0 {
 		u := *d.base
 		u.Path = strings.TrimRight(u.Path, "/") + "/" + subs[0]

@@ -111,7 +111,10 @@ func fileWhere(c Config) string {
 		}
 		return "the file in the Azure Blob container"
 	}
-	return "the file " + folder + "/" + file + " on the WebDAV server"
+	if d, err := newDAV(c); err == nil {
+		return "the file " + d.filePath() + " on the WebDAV server"
+	}
+	return "the file " + file + " on the WebDAV server"
 }
 
 func cmdOf(c Config) string {

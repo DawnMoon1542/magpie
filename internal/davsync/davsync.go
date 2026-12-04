@@ -112,8 +112,15 @@ type Config struct {
 	// counts in the token owner's contribution graph.
 	GitName  string `json:"gitName,omitempty"`
 	GitEmail string `json:"gitEmail,omitempty"`
-	Keys     bool   `json:"keys"`   // providers carry their API keys
-	Agents   bool   `json:"agents"` // the agents' models go too
+	// Subfolder is whether a WebDAV backup goes in a folder of its own under
+	// the address; nil, as in a setup made before the choice, is yes. Off,
+	// the address itself holds the file and has to exist and be writable.
+	Subfolder *bool `json:"subfolder,omitempty"`
+	// SubfolderName is that folder's name; "" is magpie, the default a
+	// setup made before the choice gets.
+	SubfolderName string `json:"subfolderName,omitempty"`
+	Keys          bool   `json:"keys"`   // providers carry their API keys
+	Agents        bool   `json:"agents"` // the agents' models go too
 	// Providers, Settings and Profiles are whether each of those parts
 	// goes; nil, as in a setup made before they could be left out, is yes.
 	// A part left out stays as it is on each computer (jinpwng on X,
@@ -218,16 +225,20 @@ type Server struct {
 	Branch    string `json:"branch,omitempty"`
 	GitName   string `json:"gitName,omitempty"`
 	GitEmail  string `json:"gitEmail,omitempty"`
+	// Subfolder and SubfolderName are WebDAV's backup folder, kept so moving
+	// sync away and back leaves it as it was.
+	Subfolder     *bool  `json:"subfolder,omitempty"`
+	SubfolderName string `json:"subfolderName,omitempty"`
 }
 
 func (c Config) where() Server {
 	return Server{URL: c.URL, User: c.User, Password: c.Password, Endpoint: c.Endpoint, Region: c.Region, PathStyle: c.PathStyle, Branch: c.Branch,
-		GitName: c.GitName, GitEmail: c.GitEmail}
+		GitName: c.GitName, GitEmail: c.GitEmail, Subfolder: c.Subfolder, SubfolderName: c.SubfolderName}
 }
 
 func (s Server) config() Config {
 	return Config{URL: s.URL, User: s.User, Password: s.Password, Endpoint: s.Endpoint, Region: s.Region, PathStyle: s.PathStyle, Branch: s.Branch,
-		GitName: s.GitName, GitEmail: s.GitEmail}
+		GitName: s.GitName, GitEmail: s.GitEmail, Subfolder: s.Subfolder, SubfolderName: s.SubfolderName}
 }
 
 // Kept is an inactive server, including setups saved before Servers existed.
@@ -516,6 +527,13 @@ func Configure(c Config) error {
 	c.Endpoint, c.Region = strings.TrimSpace(c.Endpoint), strings.TrimSpace(c.Region)
 	c.Branch = strings.TrimSpace(c.Branch)
 	c.GitName, c.GitEmail = strings.TrimSpace(c.GitName), strings.TrimSpace(c.GitEmail)
+	c.SubfolderName = strings.TrimSpace(c.SubfolderName)
+	if c.SubfolderName == folder {
+		c.SubfolderName = "" // the default as typed stays the default
+	}
+	if yes(c.Subfolder) {
+		c.Subfolder = nil // nil is yes, as in a setup made before the choice
+	}
 	if c.GitName == DefaultCommitName && c.GitEmail == DefaultCommitEmail {
 		c.GitName, c.GitEmail = "", "" // the default as typed stays the default
 	}
@@ -524,6 +542,9 @@ func Configure(c Config) error {
 			c.Endpoint = ""
 		}
 		c.Region, c.PathStyle = "", false
+	}
+	if c.Kind() != "WebDAV" { // only WebDAV keeps the file in a folder under the address
+		c.Subfolder, c.SubfolderName = nil, ""
 	}
 	if c.Azure() { // a SAS token or key, no user; a SAS URL is its token
 		c.User, c.Password = "", azureToken(c.Password)
@@ -753,6 +774,11 @@ type View struct {
 	Region     string `json:"region,omitempty"`
 	PathStyle  bool   `json:"pathStyle,omitempty"`
 	Branch     string `json:"branch,omitempty"`
+	// Subfolder and SubfolderName are WebDAV's backup folder: whether the
+	// file goes in one under the address, and its name (Config.Subfolder,
+	// SubfolderName)
+	Subfolder     bool   `json:"subfolder"`
+	SubfolderName string `json:"subfolderName,omitempty"`
 	// GitName and GitEmail are who GitHub sync commits as, none for
 	// CommitDefault (Config.GitName)
 	GitName  string `json:"gitName,omitempty"`
@@ -815,18 +841,20 @@ type View struct {
 
 // OtherView is the other kind's server as the Settings page shows it.
 type OtherView struct {
-	Kind        string `json:"kind"` // "webdav", "s3", "github" or "azure"
-	URL         string `json:"url"`
-	User        string `json:"user,omitempty"`
-	PasswordSet bool   `json:"passwordSet,omitempty"`
-	Endpoint    string `json:"endpoint,omitempty"`
-	Container   string `json:"container,omitempty"`
-	AccountKey  bool   `json:"accountKey,omitempty"`
-	Region      string `json:"region,omitempty"`
-	PathStyle   bool   `json:"pathStyle,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	GitName     string `json:"gitName,omitempty"`
-	GitEmail    string `json:"gitEmail,omitempty"`
+	Kind          string `json:"kind"` // "webdav", "s3", "github" or "azure"
+	URL           string `json:"url"`
+	User          string `json:"user,omitempty"`
+	PasswordSet   bool   `json:"passwordSet,omitempty"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	Container     string `json:"container,omitempty"`
+	AccountKey    bool   `json:"accountKey,omitempty"`
+	Region        string `json:"region,omitempty"`
+	PathStyle     bool   `json:"pathStyle,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	Subfolder     bool   `json:"subfolder"`
+	SubfolderName string `json:"subfolderName,omitempty"`
+	GitName       string `json:"gitName,omitempty"`
+	GitEmail      string `json:"gitEmail,omitempty"`
 }
 
 // CommitAs is a commit's name and email.
@@ -839,7 +867,8 @@ type CommitAs struct {
 func Status() View {
 	c, ok := Load()
 	if !ok {
-		return View{Keys: true, Agents: true, Library: true, Skills: true, MCP: true, Memory: true, Providers: true, Settings: true, Profiles: true, CommitDefault: commitDefault}
+		return View{Keys: true, Agents: true, Library: true, Skills: true, MCP: true, Memory: true, Providers: true, Settings: true, Profiles: true, CommitDefault: commitDefault,
+			Subfolder: true, SubfolderName: folder}
 	}
 	st := loadState()
 	v := View{On: true, URL: c.URL, User: c.User, PasswordSet: c.Password != "", PassphraseSet: c.Passphrase != "",
@@ -849,6 +878,7 @@ func Status() View {
 		Kind: strings.ToLower(c.Kind()), Endpoint: c.Endpoint, Region: c.Region, PathStyle: c.PathStyle, Branch: c.Branch,
 		GitName: c.GitName, GitEmail: c.GitEmail, CommitDefault: commitDefault,
 		Auto: int(c.auto() / time.Minute), FollowServer: c.FollowServer}
+	v.Subfolder, v.SubfolderName = c.subfolderView()
 	if st.Key == stateKey(c) {
 		v.Last = st.Last
 		v.Undo = st.Undo != "" && isFile(st.Undo)
@@ -880,6 +910,7 @@ func Status() View {
 	if o := c.Other; o != nil {
 		v.Other = &OtherView{Kind: strings.ToLower(o.config().Kind()), URL: o.URL, User: o.User, PasswordSet: o.Password != "",
 			Endpoint: o.Endpoint, Region: o.Region, PathStyle: o.PathStyle, Branch: o.Branch, GitName: o.GitName, GitEmail: o.GitEmail}
+		v.Other.Subfolder, v.Other.SubfolderName = o.config().subfolderView()
 		v.Other.Container, v.Other.AccountKey = o.config().azureView()
 	}
 	for kind, s := range c.Servers {
@@ -888,10 +919,21 @@ func Status() View {
 		}
 		ov := OtherView{Kind: kind, URL: s.URL, User: s.User, PasswordSet: s.Password != "",
 			Endpoint: s.Endpoint, Region: s.Region, PathStyle: s.PathStyle, Branch: s.Branch, GitName: s.GitName, GitEmail: s.GitEmail}
+		ov.Subfolder, ov.SubfolderName = s.config().subfolderView()
 		ov.Container, ov.AccountKey = s.config().azureView()
 		v.Servers[kind] = ov
 	}
 	return v
+}
+
+// subfolderView is a WebDAV setup's backup folder as the Settings form
+// shows it: whether it is used (yes for a setup from before the choice),
+// and its name (magpie when none was given).
+func (c Config) subfolderView() (on bool, name string) {
+	if c.Kind() != "WebDAV" {
+		return false, ""
+	}
+	return yes(c.Subfolder), c.subfolderName()
 }
 
 // azureView is an Azure Blob setup's container address, as the Settings
@@ -937,7 +979,9 @@ func saveState(st state) {
 	edit.WriteAtomic(path("sync-state.json"), b)
 }
 
-// stateKey is the setup the state is for: an S3 endpoint too, when there is one
+// stateKey is the setup the state is for: an S3 endpoint too, when there
+// is one, and a WebDAV folder other than the default. The default is left
+// out, so a setup from before the choice keeps its state.
 func stateKey(c Config) string {
 	k := c.URL
 	if c.Endpoint != "" {
@@ -945,6 +989,9 @@ func stateKey(c Config) string {
 	}
 	if c.GitHub() {
 		k += "\x00" + c.Branch
+	}
+	if c.Kind() == "WebDAV" && c.davFolderKey() != folder {
+		k += "\x00" + c.davFolderKey()
 	}
 	return sum([]byte(k + "\x00" + c.User + "\x00" + c.Passphrase))
 }

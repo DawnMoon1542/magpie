@@ -8,7 +8,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { openPart } = require("./reader.cjs");
+const { openPart, reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -85,19 +85,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await form.waitFor({ state: "visible" });
       const labels = async () => (await form.locator(":scope > label:visible").allTextContents()).filter(Boolean);
       // WebDAV is the one picked at first, S3's fields not shown
-      assert.deepEqual(await labels(), zh ? ["同步到", "地址", "用户", "密码", "口令", "同步内容"] : ["Sync to", "Address", "User", "Password", "Passphrase", "What syncs"]);
+      assert.deepEqual(await labels(), zh ? ["同步到", "地址", "用户", "密码", "文件夹名", "口令", "同步内容"] : ["Sync to", "Address", "User", "Password", "Folder name", "Passphrase", "What syncs"]);
       await form.locator(":scope > div").nth(1).locator("input").fill("https://dav.example.com/dav/");
 
       // picking S3 moves nothing on the page
       const top = () => page.evaluate(() => document.querySelector("#view-settings").scrollTop);
-      // at the page's end, then back up by the wheel till the choice is in sight
+      // at the page's end, then back up by the wheel till the choice is clear
       await toEnd();
-      const segTop = () => page.evaluate(() => document.querySelector(".sync-form .segs").getBoundingClientRect().top - document.querySelector("#view-settings").getBoundingClientRect().top);
-      for (let i = 0; i < 40 && (await segTop()) < 10; i++) { await page.mouse.wheel(0, -40); await page.waitForTimeout(15); }
+      const s3Opt = form.locator(".segs .opt", { hasText: "S3" }), davOpt = form.locator(".segs .opt", { hasText: "WebDAV" });
+      await reach(page, s3Opt);
       await page.waitForTimeout(300);
       const before = await top();
       assert.ok(before > 0, "the settings page must be scrolled");
-      await form.locator(".segs .opt", { hasText: "S3" }).click();
+      await s3Opt.click();
       await page.waitForTimeout(250);
       assert.equal(await top(), before, "picking S3 must not scroll the page");
       assert.deepEqual(await labels(), zh
@@ -123,20 +123,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await box(L.region).fill("auto");
       await box(L.key).fill("AKIDEXAMPLE");
       await box(L.secret).fill("s3cr3t");
-      await form.locator("label.tick").first().click(); // path-style
+      await form.locator("label.tick:visible").first().click(); // path-style
       // the WebDAV address typed before is still there, and isn't sent;
       // going back and forth, the shorter form too, moves nothing
       // the fields filled scrolled the choice out of sight: wheeled back to it
-      await page.mouse.move(450, 300);
-      for (let i = 0; i < 40 && (await segTop()) < 10; i++) { await page.mouse.wheel(0, -40); await page.waitForTimeout(15); }
+      await reach(page, davOpt);
       await page.waitForTimeout(300);
       const at = await top();
       assert.ok(at > 0, "the settings page must still be scrolled");
-      await form.locator(".segs .opt", { hasText: "WebDAV" }).click();
+      await davOpt.click();
       await page.waitForTimeout(250);
       assert.equal(await top(), at, "picking WebDAV must not scroll the page");
       assert.equal(await form.locator(":scope > div").nth(1).locator("input").inputValue(), "https://dav.example.com/dav/");
-      await form.locator(".segs .opt", { hasText: "S3" }).click();
+      await s3Opt.click();
       await page.waitForTimeout(250);
       assert.equal(await top(), at, "picking S3 again must not scroll the page");
       await toEnd(); // the save button, at the form's foot, wheeled into sight

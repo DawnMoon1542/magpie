@@ -29,6 +29,14 @@ window.davForm = function (v) {
   const url = input(dav.url || "", "https://dav.jianguoyun.com/dav/");
   const user = input(dav.user || "", t("user name"));
   const pass = input("", dav.passwordSet ? saved : t("password, or an app password"), "password");
+  // the backup's folder under the address: its own, named magpie unless
+  // another name is typed, or directly in the address when off
+  const [subL, sub] = tick(t("Put the backup in a subfolder"), dav.subfolder !== false);
+  const subName = input(dav.subfolderName || "magpie", "magpie");
+  const subNameField = field(t("Folder name"), subName, t("One folder name. Without / or \\."));
+  const subShow = () => { for (const x of subNameField) x.hidden = kind !== "webdav" || !sub.checked; };
+  sub.onchange = subShow;
+  subShow();
   // s3://bucket/prefix, as the address is kept
   const [bucketName, prefixName] = (() => { const m = /^s3:\/\/([^/]*)\/?(.*)$/i.exec(bk.url || ""); return m ? [m[1], m[2]] : ["", ""]; })();
   const endpoint = input(bk.endpoint || "", "https://<account>.r2.cloudflarestorage.com");
@@ -132,9 +140,11 @@ window.davForm = function (v) {
   what.append(provL, keysL, setL, agentsL, libL, memL);
   const [adv, advIn] = advFold({ cls: "advanced sync-advanced", editor: true, inner: "stack", open: v.profiles === false || v.skills === false || v.mcp === false || !!v.usage || !!v.signIns || !!v.agentFiles || !!v.providerSettingsHere || !!gh.gitName || !!az.accountKey });
   advIn.append(commitL, commitSay, azKeyL, ownL, profL, skL, mcpL, useL, siL, exL, siSay, afL, afSay, el("div", "hint", t("Usage goes as a file a day: times, tokens, models and costs, never what was said. Turn it on on each computer that shares its own.")));
-  const davFields = [...field(t("Address"), url, t("A folder named magpie is made in it.")),
+  const davFields = [...field(t("Address"), url, t("A folder inside it holds the backup, unless the subfolder below is turned off.")),
     ...field(t("User"), user),
-    ...field(t("Password"), pass)];
+    ...field(t("Password"), pass),
+    ...field("", subL, t("The backup goes in a folder of its own under the address. Off: directly in it.")),
+    ...subNameField];
   const s3Fields = [...field(t("Endpoint"), endpoint, t("Empty for AWS S3; for R2, B2, MinIO and the like, their S3 API address.")),
     ...field(t("Bucket"), bucket),
     ...field(t("Prefix"), prefix, t("The backup goes in a folder named magpie under it.")),
@@ -156,6 +166,7 @@ window.davForm = function (v) {
   const other = Object.keys(servers).map((k) => syncNames[k]).filter(Boolean).join(" / ");
   const show = () => {
     for (const x of davFields) x.hidden = kind !== "webdav";
+    subShow();
     for (const x of s3Fields) x.hidden = kind !== "s3";
     for (const x of ghFields) x.hidden = kind !== "github";
     for (const x of azFields) x.hidden = kind !== "azure";
@@ -211,7 +222,10 @@ window.davForm = function (v) {
       container.value = (e ? (e.includes("://") ? e : "https://" + e) : "https://" + m[1] + ".blob.core.windows.net") + "/" + (m[2] || "") + (sas ? "?" + s.password : "");
       accountKey.value = sas ? "" : s.password || "";
       if (accountKey.value) adv.open = true;
-    } else { url.value = s.url; user.value = s.user || ""; pass.value = s.password || ""; }
+    } else {
+      url.value = s.url; user.value = s.user || ""; pass.value = s.password || "";
+      sub.checked = s.subfolder !== false; subName.value = s.subfolderName || "magpie"; subShow();
+    }
     keys.checked = !!s.keys; agents.checked = !!s.agents; lib.checked = !!s.library; mem.checked = !!s.memory; use.checked = !!s.usage; si.checked = !!s.signIns; af.checked = !!s.agentFiles;
     // left out only when the setup says so: one from before the choice syncs them
     prov.checked = s.providers !== false; sets.checked = s.settings !== false; prof.checked = s.profiles !== false;
@@ -264,6 +278,12 @@ window.davForm = function (v) {
     if (kind === "github" && custom && (!asName || !asEmail)) return t("Give the name and the email commits are made as, or Use default");
     if (kind === "github" && custom && !/^[^\s<>@]+@[^\s<>@.]+(\.[^\s<>@.]+)+$/.test(asEmail)) return t("The email commits are made as must be an address");
     if (kind === "github" && custom && /[<>]/.test(asName)) return t("The name commits are made as can't have < or > in it");
+    const subNameText = subName.value.trim();
+    // a name saved while the subfolder is off stays for turning it back on;
+    // one that can't be a folder goes by unsent, as it can't be saved
+    const subNameOK = !!subNameText && subNameText !== "." && subNameText !== ".." && !subNameText.includes("/") && !subNameText.includes("\\");
+    if (kind === "webdav" && sub.checked && !subNameText) return t("Name the subfolder, or turn the subfolder off");
+    if (kind === "webdav" && sub.checked && !subNameOK) return t("The subfolder name can't have / or \\, or be . or ..");
     if (!v.passphraseSet && !phrase.value) return t("Pick a passphrase: the file is sealed with it");
     const where = kind === "github"
       ? { url: "github://" + repository + (ghFolder ? "/" + ghFolder : ""), branch: branch.value.trim(), password: token.value.trim(),
@@ -272,7 +292,7 @@ window.davForm = function (v) {
       ? { container: azURL, password: accountKey.value.trim() }
       : kind === "s3"
       ? { url: "s3://" + b + (p ? "/" + p : ""), user: keyID.value.trim(), password: secret.value, endpoint: endpoint.value.trim(), region: region.value.trim(), pathStyle: pathStyle.checked }
-      : { url: url.value.trim(), user: user.value.trim(), password: pass.value };
+      : { url: url.value.trim(), user: user.value.trim(), password: pass.value, subfolder: sub.checked, ...(subNameOK ? { subfolderName: subNameText } : {}) };
     // a part left out is said; one synced only when it was left out before,
     // so a setup from before the choice is saved as it was
     const outs = {};

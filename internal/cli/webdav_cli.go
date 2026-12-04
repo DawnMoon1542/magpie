@@ -21,14 +21,15 @@ import (
 
 const webdavUsage = `usage:
   magpie webdav                           whether sync is on, where to, and how the last sync went
-  magpie webdav on <address> [user=…] [keys=no] [agents=no] [library=no]
+  magpie webdav on <address> [user=…] [subfolder=no] [subfolder-name=…] [keys=no] [agents=no] [library=no]
                                           keep providers, settings, profiles, agents' models and the library
                                           the same on every computer through a WebDAV folder (a folder named
-                                          magpie is made in it), and sync at once; asks for the password
-                                          (with a user) and the passphrase
-  magpie webdav set k=v…                  change it: address, user, providers, settings, profiles, keys, agents,
-                                          library, skills, mcp, memory, usage, sign-ins, agent-settings,
-                                          provider-settings-here (yes|no); password= and passphrase= ask for a new one
+                                          magpie is made in it, unless subfolder=no), and sync at once; asks
+                                          for the password (with a user) and the passphrase
+  magpie webdav set k=v…                  change it: address, user, subfolder, subfolder-name, providers, settings,
+                                          profiles, keys, agents, library, skills, mcp, memory, usage, sign-ins,
+                                          agent-settings, provider-settings-here (yes|no); password= and
+                                          passphrase= ask for a new one
   magpie webdav now                       sync now (the gateway also syncs by itself while it runs: see auto)
   magpie webdav preview                   what syncing now would change, here and on the server; nothing is changed
   magpie webdav undo-sync [anyway]        put back what the last sync brought in, on this computer only
@@ -50,6 +51,10 @@ const webdavUsage = `usage:
               is only sent to the server and user it was given for: change either and it is asked for
               again; user= alone for a server that asks for no sign-in. An app password where the server
               has them
+  subfolder   no: the backup goes directly in the address, not in a folder named magpie under it;
+              the address must be there and writable. yes, as before, makes the folder
+  subfolder-name
+              the folder's name, magpie unless named; one name, without / or \, and not . or ..
   keys        no: providers go without their API keys, and each computer keeps its own
   providers, settings, profiles, agents, library, memory
               no: that part stays as it is on each computer, never brought in nor sent up; e.g.
@@ -425,6 +430,7 @@ func syncSet(k syncKind, args []string, on bool) error {
 		if o, ok := c.Kept(k.name); ok { // its server, as it was kept when sync moved from it
 			next.URL, next.User, next.Endpoint, next.Region, next.PathStyle, next.Branch = o.URL, o.User, o.Endpoint, o.Region, o.PathStyle, o.Branch
 			next.GitName, next.GitEmail = o.GitName, o.GitEmail
+			next.Subfolder, next.SubfolderName = o.Subfolder, o.SubfolderName
 		}
 		c = next
 	}
@@ -456,6 +462,14 @@ func syncSet(k syncKind, args []string, on bool) error {
 			c.URL = v
 		case key == "user" && k.cmd == "webdav", key == "access-key-id" && k.cmd == "s3":
 			c.User = v
+		case key == "subfolder" && k.cmd == "webdav":
+			if v != "yes" && v != "no" {
+				return fmt.Errorf("subfolder=yes|no, not %q", v)
+			}
+			on := v == "yes"
+			c.Subfolder = &on
+		case key == "subfolder-name" && k.cmd == "webdav":
+			c.SubfolderName = v
 		case key == "branch" && k.cmd == "github":
 			c.Branch = v
 		case key == "commit-as" && k.cmd == "github": // "name <email>", or default
@@ -533,7 +547,7 @@ func syncSet(k syncKind, args []string, on bool) error {
 		case k.cmd == "github":
 			return fmt.Errorf("unknown field %q (address, branch, commit-as, token, passphrase, providers, settings, profiles, keys, agents, library, skills, mcp, memory, usage, sign-ins, sign-ins-except, agent-settings, provider-settings-here)", key)
 		default:
-			return fmt.Errorf("unknown field %q (address, user, password, passphrase, providers, settings, profiles, keys, agents, library, skills, mcp, memory, usage, sign-ins, sign-ins-except, agent-settings, provider-settings-here)", key)
+			return fmt.Errorf("unknown field %q (address, user, subfolder, subfolder-name, password, passphrase, providers, settings, profiles, keys, agents, library, skills, mcp, memory, usage, sign-ins, sign-ins-except, agent-settings, provider-settings-here)", key)
 		}
 	}
 	if k.cmd == "azure" {
@@ -752,6 +766,11 @@ func syncShow(k syncKind) error {
 		}
 		fmt.Println(bold.Render("Azure Blob sync"), v.Container, muted.Render(strings.Join(who, " · ")))
 	} else {
+		if v.Subfolder {
+			who = append(who, "folder "+v.SubfolderName)
+		} else {
+			who = append(who, "no subfolder")
+		}
 		if v.User != "" {
 			who = append(who, v.User)
 		}

@@ -356,6 +356,20 @@ fields reuse a saved credential only for its matching account; GitHub
 restricts reuse to the same owner/repo. Branch or prefix changes within that
 repository can keep the token. The branch is part of the sync state key.
 
+A WebDAV backup goes in a folder under the address, `magpie` by default.
+`Config.Subfolder` (nil is yes, as in a setup from before the choice) turns
+that folder off, and `Config.SubfolderName` names another; both are kept with
+the inactive WebDAV server (`Server`) and in the setup text, so moving sync
+away and back, or pasting the setup on another computer, keeps them. Settings
+› Sync and `magpie webdav set subfolder=no subfolder-name=…` change them. A
+name is one folder: `/`, `\`, `.`, `..` and control characters are refused
+before a password is asked for. With the folder off, the address itself holds
+`magpie.magpie-backup`. The address must exist and be writable; magpie creates
+neither it nor, with the folder off, any folder under it. A folder other than
+the default is part of the sync state key, so changing it starts from what the
+new folder holds. The old folder's file stays where it is; moving it is the
+user's.
+
 ## What syncs, preview and undo
 
 #6428 (jinpwng on X): sync only the library and memory, keep each
